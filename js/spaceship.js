@@ -8,42 +8,33 @@ export class Spaceship {
         this.ship = new THREE.Group();
         this.model = null;
         this.mixer = null;
+        this.engineGlows = [];
         
-        // Position - Y moves up/down, X moves toward/away from camera
-        this.positionY = 0;
-        this.targetY = 0;
-        this.positionX = 0;
-        this.targetX = 0;
+        this.position = new THREE.Vector3(0, 0, 0);
+        this.targetPosition = new THREE.Vector3(0, 0, 0);
+        this.velocity = new THREE.Vector3(0, 0, 0);
         
-        // Vertical movement bounds
-        this.minY = -5;
-        this.maxY = 5;
-        this.minX = -3;
-        this.maxX = 3;
-        this.moveSpeed = 0.3;
+        this.moveSpeed = 0.4;
+        this.maxOffset = { x: 25, yMin: -8, yMax: 6 };
+        this.smoothing = 0.08;
         
-        // Pitch animation (nose up/down) - spring physics
-        this.pitch = 0;
-        this.pitchVelocity = 0;
-        this.pitchInput = 0;
-        this.prevPitchInput = 0;
+        this.tilt = { x: 0, z: 0 };
+        this.targetTilt = { x: 0, z: 0 };
         
-        // Roll animation (tilt toward/away) - spring physics
-        this.roll = 0;
-        this.rollVelocity = 0;
-        this.rollInput = 0;
-        this.prevRollInput = 0;
+        // Counter-steer banking system
+        this.bankAngle = 0;
+        this.bankVelocity = 0;
+        this.turnInput = 0;
+        this.prevTurnInput = 0;
         
-        // Forward movement
-        this.baseZ = 0;
-        this.forwardSpeed = 30;
-        
-        // Boost
         this.isBoosting = false;
         this.boostSpeed = 0;
         this.maxBoostSpeed = 2;
         this.boostAcceleration = 3;
         this.boostDeceleration = 1.5;
+        
+        this.baseZ = 0;
+        this.forwardSpeed = 30;
         
         this.modelLoaded = false;
         
@@ -52,6 +43,7 @@ export class Spaceship {
             down: false,
             left: false,
             right: false,
+            shoot: false,
             boost: false
         };
         
@@ -69,102 +61,172 @@ export class Spaceship {
             (gltf) => {
                 this.model = gltf.scene;
                 
-                // Scale - 3x larger
-                this.model.scale.set(4.5, 4.5, 4.5);
+                // Adjust scale - you may need to tweak this based on the model size
+                this.model.scale.set(2, 2, 2);
                 
-                // Rotate to face right (flip 180 from current)
+                // Rotate to face forward (adjust as needed based on model orientation)
                 this.model.rotation.y = -Math.PI / 2;
                 
-                // Flat/unlit materials
+                // Convert all materials to flat/unlit using MeshBasicMaterial
                 this.model.traverse((child) => {
                     if (child.isMesh) {
                         child.castShadow = false;
                         child.receiveShadow = false;
                         
+                        // Convert to unlit material preserving the texture
                         if (child.material) {
                             const oldMaterial = child.material;
-                            child.material = new THREE.MeshBasicMaterial({
+                            const newMaterial = new THREE.MeshBasicMaterial({
                                 map: oldMaterial.map || null,
                                 color: oldMaterial.map ? 0xffffff : oldMaterial.color,
                                 transparent: oldMaterial.transparent || false,
                                 opacity: oldMaterial.opacity || 1,
                                 side: oldMaterial.side || THREE.FrontSide
                             });
+                            child.material = newMaterial;
                         }
                     }
                 });
                 
                 this.ship.add(this.model);
                 
-                // Animations
+                // Set up animations if the model has any
                 if (gltf.animations && gltf.animations.length > 0) {
                     this.mixer = new THREE.AnimationMixer(this.model);
                     gltf.animations.forEach((clip) => {
-                        this.mixer.clipAction(clip).play();
+                        const action = this.mixer.clipAction(clip);
+                        action.play();
                     });
                 }
                 
+                // Add engine glow effects behind the bike
+                this.createEngineEffects();
+                
                 this.modelLoaded = true;
-                console.log('Model loaded!');
+                console.log('Rocket bike model loaded successfully!');
             },
-            null,
+            (progress) => {
+                const percent = (progress.loaded / progress.total * 100).toFixed(0);
+                console.log(`Loading model: ${percent}%`);
+            },
             (error) => {
                 console.error('Error loading model:', error);
-                this.createFallback();
+                // Fallback to simple placeholder if model fails to load
+                this.createFallbackShip();
             }
         );
     }
     
-    createFallback() {
+    createEngineEffects() {
+        // Add glowing engine effect behind the bike
+        const glowMaterial = new THREE.MeshBasicMaterial({
+            color: 0xff6622,
+            transparent: true,
+            opacity: 0.7
+        });
+        
+        const glowGeometry = new THREE.SphereGeometry(0.15, 8, 8);
+        const glow = new THREE.Mesh(glowGeometry, glowMaterial);
+        glow.position.set(0, 0.3, 1.2);
+        this.ship.add(glow);
+        
+        const engineLight = new THREE.PointLight(0xff8833, 1, 8);
+        engineLight.position.set(0, 0.3, 1.5);
+        this.ship.add(engineLight);
+        
+        this.engineGlows.push({ glow, light: engineLight });
+    }
+    
+    createFallbackShip() {
+        // Simple placeholder if GLB fails to load
         const geometry = new THREE.ConeGeometry(0.5, 2, 8);
-        const material = new THREE.MeshBasicMaterial({ color: 0x4488ff });
+        const material = new THREE.MeshStandardMaterial({ color: 0x4488ff });
         const cone = new THREE.Mesh(geometry, material);
-        cone.rotation.z = -Math.PI / 2;
+        cone.rotation.x = Math.PI / 2;
         this.ship.add(cone);
         this.modelLoaded = true;
     }
     
     setupControls() {
-        window.addEventListener('keydown', (e) => {
-            if (e.code === 'ArrowUp' || e.code === 'KeyW') this.keys.up = true;
-            if (e.code === 'ArrowDown' || e.code === 'KeyS') this.keys.down = true;
-            if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.keys.left = true;
-            if (e.code === 'ArrowRight' || e.code === 'KeyD') this.keys.right = true;
-            if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        window.addEventListener('keydown', (e) => this.onKeyDown(e));
+        window.addEventListener('keyup', (e) => this.onKeyUp(e));
+    }
+    
+    onKeyDown(e) {
+        switch(e.code) {
+            case 'ArrowUp':
+            case 'KeyW':
+                this.keys.up = true;
+                break;
+            case 'ArrowDown':
+            case 'KeyS':
+                this.keys.down = true;
+                break;
+            case 'ArrowLeft':
+            case 'KeyA':
+                this.keys.left = true;
+                break;
+            case 'ArrowRight':
+            case 'KeyD':
+                this.keys.right = true;
+                break;
+            case 'Space':
+                this.keys.shoot = true;
+                e.preventDefault();
+                break;
+            case 'ShiftLeft':
+            case 'ShiftRight':
                 this.keys.boost = true;
                 e.preventDefault();
-            }
-        });
-        
-        window.addEventListener('keyup', (e) => {
-            if (e.code === 'ArrowUp' || e.code === 'KeyW') this.keys.up = false;
-            if (e.code === 'ArrowDown' || e.code === 'KeyS') this.keys.down = false;
-            if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.keys.left = false;
-            if (e.code === 'ArrowRight' || e.code === 'KeyD') this.keys.right = false;
-            if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') this.keys.boost = false;
-        });
+                break;
+        }
+    }
+    
+    onKeyUp(e) {
+        switch(e.code) {
+            case 'ArrowUp':
+            case 'KeyW':
+                this.keys.up = false;
+                break;
+            case 'ArrowDown':
+            case 'KeyS':
+                this.keys.down = false;
+                break;
+            case 'ArrowLeft':
+            case 'KeyA':
+                this.keys.left = false;
+                break;
+            case 'ArrowRight':
+            case 'KeyD':
+                this.keys.right = false;
+                break;
+            case 'Space':
+                this.keys.shoot = false;
+                break;
+            case 'ShiftLeft':
+            case 'ShiftRight':
+                this.keys.boost = false;
+                break;
+        }
     }
     
     update(deltaTime, time) {
+        // Update animation mixer if model has animations
         if (this.mixer) {
             this.mixer.update(deltaTime);
         }
         
-        // Vertical movement (up/down)
-        if (this.keys.up) this.targetY += this.moveSpeed;
-        if (this.keys.down) this.targetY -= this.moveSpeed;
+        if (this.keys.up) this.targetPosition.y += this.moveSpeed;
+        if (this.keys.down) this.targetPosition.y -= this.moveSpeed;
+        if (this.keys.left) this.targetPosition.x -= this.moveSpeed;
+        if (this.keys.right) this.targetPosition.x += this.moveSpeed;
         
-        this.targetY = clamp(this.targetY, this.minY, this.maxY);
-        this.positionY = lerp(this.positionY, this.targetY, 0.08);
+        this.targetPosition.x = clamp(this.targetPosition.x, -this.maxOffset.x, this.maxOffset.x);
+        this.targetPosition.y = clamp(this.targetPosition.y, this.maxOffset.yMin, this.maxOffset.yMax);
         
-        // Horizontal movement (left/right = closer/further from camera)
-        if (this.keys.left) this.targetX -= this.moveSpeed;
-        if (this.keys.right) this.targetX += this.moveSpeed;
+        this.position.x = lerp(this.position.x, this.targetPosition.x, this.smoothing);
+        this.position.y = lerp(this.position.y, this.targetPosition.y, this.smoothing);
         
-        this.targetX = clamp(this.targetX, this.minX, this.maxX);
-        this.positionX = lerp(this.positionX, this.targetX, 0.08);
-        
-        // Boost
         if (this.keys.boost) {
             this.boostSpeed = Math.min(this.boostSpeed + this.boostAcceleration * deltaTime, this.maxBoostSpeed);
             this.isBoosting = true;
@@ -173,62 +235,79 @@ export class Spaceship {
             this.isBoosting = this.boostSpeed > 0.1;
         }
         
-        // Forward movement
         const currentSpeed = this.forwardSpeed + this.boostSpeed * 50;
         this.baseZ -= currentSpeed * deltaTime;
         
-        // Pitch spring physics (up/down tilt)
-        this.prevPitchInput = this.pitchInput;
-        this.pitchInput = 0;
-        if (this.keys.up) this.pitchInput = -1;
-        if (this.keys.down) this.pitchInput = 1;
+        // Counter-steer banking physics
+        // Determine turn input: -1 for left, +1 for right, 0 for neutral
+        this.prevTurnInput = this.turnInput;
+        this.turnInput = 0;
+        if (this.keys.left) this.turnInput = -1;
+        if (this.keys.right) this.turnInput = 1;
         
-        const pitchJustStarted = this.pitchInput !== 0 && this.prevPitchInput === 0;
-        if (pitchJustStarted) {
-            this.pitchVelocity = this.pitchInput * -6;  // Softer initial kick
+        // Detect when turn starts (input just pressed)
+        const turnJustStarted = this.turnInput !== 0 && this.prevTurnInput === 0;
+        
+        // Initial kick - tip INTO the turn direction (left key = tilt left first)
+        if (turnJustStarted) {
+            this.bankVelocity = this.turnInput * -14; // Tilt same direction as turn initially
         }
         
-        const targetPitch = this.pitchInput * 0.18;  // Half the tilt
-        const pitchReturnToNeutral = this.pitchInput === 0;
-        const pitchSpring = pitchReturnToNeutral ? 20 : 5;  // Snappier return, easier ease-in
-        const pitchDamping = pitchReturnToNeutral ? 4 : 2;  // More damping on return
+        // Target bank angle - dramatic counter-lean to balance momentum
+        const targetBank = this.turnInput * 0.5; // Strong counter-lean after initial tilt
         
-        const pitchForce = (targetPitch - this.pitch) * pitchSpring;
-        this.pitchVelocity += pitchForce * deltaTime;
-        this.pitchVelocity *= (1 - pitchDamping * deltaTime);
-        this.pitch += this.pitchVelocity * deltaTime;
-        this.pitch = clamp(this.pitch, -0.25, 0.25);
+        // When no input, return to neutral
+        const returnToNeutral = this.turnInput === 0;
         
-        // Roll spring physics (left/right tilt)
-        this.prevRollInput = this.rollInput;
-        this.rollInput = 0;
-        if (this.keys.left) this.rollInput = -1;
-        if (this.keys.right) this.rollInput = 1;
+        // Spring physics for smooth banking (bouncier settings)
+        const springStrength = returnToNeutral ? 15 : 8;
+        const damping = 3;
         
-        const rollJustStarted = this.rollInput !== 0 && this.prevRollInput === 0;
-        if (rollJustStarted) {
-            this.rollVelocity = this.rollInput * -12;
-        }
+        // Calculate spring force toward target
+        const springForce = (targetBank - this.bankAngle) * springStrength;
+        this.bankVelocity += springForce * deltaTime;
+        this.bankVelocity *= (1 - damping * deltaTime); // Damping
+        this.bankAngle += this.bankVelocity * deltaTime;
         
-        const targetRoll = this.rollInput * 0.35;
-        const rollReturnToNeutral = this.rollInput === 0;
-        const rollSpring = rollReturnToNeutral ? 15 : 8;
-        const rollDamping = 3;
+        // Clamp bank angle
+        this.bankAngle = clamp(this.bankAngle, -0.6, 0.6);
         
-        const rollForce = (targetRoll - this.roll) * rollSpring;
-        this.rollVelocity += rollForce * deltaTime;
-        this.rollVelocity *= (1 - rollDamping * deltaTime);
-        this.roll += this.rollVelocity * deltaTime;
-        this.roll = clamp(this.roll, -0.5, 0.5);
+        // Simple tilt for up/down (original bouncy feel)
+        this.targetTilt.x = (this.targetPosition.y - this.position.y) * 0.3;
+        this.tilt.x = lerp(this.tilt.x, this.targetTilt.x, 0.1);
         
-        // Apply position and rotation
-        this.ship.position.set(this.positionX, this.positionY, this.baseZ);
-        this.ship.rotation.x = this.pitch;
-        this.ship.rotation.z = this.roll;
+        this.ship.position.set(this.position.x, this.position.y, this.baseZ);
+        this.ship.rotation.z = this.bankAngle;
+        this.ship.rotation.x = this.tilt.x + (this.keys.up ? -0.1 : 0) + (this.keys.down ? 0.1 : 0);
+        
+        this.updateEngineGlow(time);
+    }
+    
+    updateEngineGlow(time) {
+        const flicker = Math.sin(time * 15) * 0.05 + Math.sin(time * 23) * 0.03;
+        
+        this.engineGlows.forEach(({ glow, light }) => {
+            if (glow) {
+                const scale = 1 + flicker;
+                glow.scale.setScalar(scale);
+                glow.material.opacity = 0.6 + flicker;
+            }
+            if (light) {
+                light.intensity = 0.8 + flicker * 2;
+            }
+        });
     }
     
     getPosition() {
         return this.ship.position.clone();
+    }
+    
+    getForwardPosition() {
+        return new THREE.Vector3(
+            this.position.x,
+            this.position.y,
+            this.baseZ - 3
+        );
     }
     
     getBaseZ() {
@@ -239,7 +318,25 @@ export class Spaceship {
         return this.boostSpeed;
     }
     
+    isShooting() {
+        return this.keys.shoot;
+    }
+    
     isBoostActive() {
         return this.isBoosting;
+    }
+    
+    // Method to adjust model scale after loading if needed
+    setModelScale(scale) {
+        if (this.model) {
+            this.model.scale.set(scale, scale, scale);
+        }
+    }
+    
+    // Method to adjust model rotation if it's facing wrong direction
+    setModelRotation(y) {
+        if (this.model) {
+            this.model.rotation.y = y;
+        }
     }
 }

@@ -9,10 +9,9 @@ export class BoostEffects {
         this.trails = [];
         this.trailCount = 2;
         
-        // Engine positions for side view (trails come out the back, which is positive Z)
         this.engineOffsets = [
-            { x: 0, y: 0.2 },
-            { x: 0, y: -0.2 }
+            { x: -0.5, y: -0.1 },
+            { x: 0.5, y: -0.1 }
         ];
         
         this.createTrails();
